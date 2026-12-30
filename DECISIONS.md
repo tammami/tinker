@@ -1278,3 +1278,24 @@ row that has changed since. `commitEdits` is called only by the sheet and by Ret
 shown only where auto-commit applies, so no path on production skips the sheet. Tests:
 `ProductionGridEditTests` (5), `TransactionOpeningTests.testAGridWriteHoldsATransactionOnlyWhenAutoCommitIsOff`
 and the production checks in the smoke pass, against a real PostgreSQL.
+
+## ADR-0076 — A deep page is read from the keys on screen
+
+**Context.** SPEC §12.7 asks for keyset paging past page 50. It was built for the endless
+scroll, where a page's number is its position in the buffer. A pager (ADR-0029) holds one
+page, always at position 0, so the planner was always asked about page 0 and always answered
+`OFFSET`. On a table of 19.5 million rows, the last page and the re-read after every write
+each made the server walk the whole table.
+
+**Decision.** `GridModel` keeps a `KeysetCursor` for the page shown. Next continues after its
+last key, Previous before its first, a re-read or Refresh starts from its first, and Last is
+read from the end of the key. The conditions in the spec are unchanged: past page 50, one
+integer key, no sort chosen. A deep page that is not next to the one shown uses `OFFSET`, as
+does Previous when fewer rows than a page are left before the cursor. Next pressed while a
+page is arriving waits for it, since its last key is the cursor.
+
+**Consequences.** The page number of a deep page is where it was reached, not a fresh count:
+rows added or deleted before it by someone else no longer shift what it shows. A page never
+repeats or skips a row next to its neighbour, which `OFFSET` could do. Last still runs one
+`COUNT`, because the page number needs it. A query tab's result has no known key order and
+keeps `OFFSET`.

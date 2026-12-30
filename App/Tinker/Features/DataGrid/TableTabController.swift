@@ -238,7 +238,7 @@ public final class TableTabController: DataGridDelegate, WriteLogOwner {
                 "\(model.edits.pendingStatementCount) pending change\(model.edits.pendingStatementCount == 1 ? "" : "s")"
             )
         }
-        parts.append(model.strategy(forPage: max(0, selection.focusRow / 1_000)).explanation)
+        parts.append(model.pageStrategy.explanation)
         statusText = parts.joined(separator: " • ")
     }
 
@@ -286,8 +286,10 @@ public final class TableTabController: DataGridDelegate, WriteLogOwner {
         isLoading = false
         exactTotal = total
         guard let total, total > 0 else { return }
-        let size = Int64(model.pageSize)
-        await goToPage(Int((total - 1) / size))
+        await model.goToLastPage(total: total)
+        surfaceLoadError()
+        bumpRevision()
+        updateStatus()
     }
 
     // MARK: - Commands

@@ -284,12 +284,35 @@ final class PagePlannerTests: XCTestCase {
     }
 
     func testKeysetPageQueryOrdersByTheKeyAndBindsTheAnchor() {
-        let query = planner.pageQuery(strategy: .keyset(column: "id"), page: 51, keysetAnchor: .int(51_000))
+        let query = planner.pageQuery(strategy: .keyset(column: "id"), page: 51, cursor: .after(.int(51_000)))
         XCTAssertEqual(
             query.sql,
             "SELECT * FROM \"public\".\"big\" WHERE \"id\" > $1 ORDER BY \"id\" ASC LIMIT 1000"
         )
         XCTAssertEqual(query.parameters, [.int(51_000)])
+    }
+
+    /// The page again, the page before and the last page each start from a key, never from
+    /// a count of rows to skip.
+    func testKeysetCursorsReadFromEitherSide() {
+        func query(_ cursor: KeysetCursor) -> (sql: String, parameters: [DBValue]) {
+            planner.pageQuery(strategy: .keyset(column: "id"), page: 19_503, cursor: cursor)
+        }
+        let table = "SELECT * FROM \"public\".\"big\""
+        XCTAssertEqual(query(.from(.int(7))).sql, table + " WHERE \"id\" >= $1 ORDER BY \"id\" ASC LIMIT 1000")
+        XCTAssertEqual(query(.before(.int(7))).sql, table + " WHERE \"id\" < $1 ORDER BY \"id\" DESC LIMIT 1000")
+        XCTAssertEqual(query(.before(.int(7))).parameters, [.int(7)])
+        XCTAssertEqual(query(.end(rows: 760)).sql, table + " ORDER BY \"id\" DESC LIMIT 760")
+        XCTAssertTrue(query(.end(rows: 760)).parameters.isEmpty)
+    }
+
+    func testAKeysetCursorFollowsTheFiltersParameters() {
+        let filter = FilterCompiler.compile(
+            [FilterRule(column: "status", op: .equal, values: [.string("on")])], dialect: .postgresql)
+        let query = planner.pageQuery(
+            filter: filter, strategy: .keyset(column: "id"), page: 60, cursor: .before(.int(9)))
+        XCTAssertTrue(query.sql.contains("\"status\" = $1 AND \"id\" < $2"), query.sql)
+        XCTAssertEqual(query.parameters, [.string("on"), .int(9)])
     }
 
     func testFilterAndSortAreComposedIntoThePageQuery() {

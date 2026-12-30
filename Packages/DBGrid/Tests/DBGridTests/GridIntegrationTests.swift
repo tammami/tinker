@@ -234,6 +234,59 @@ final class GridIntegrationTests: XCTestCase {
         }
     }
 
+    /// The pager deep in a million rows: last page, the re-read after a write, previous and
+    /// next, each holding exactly the rows `OFFSET` finds there, on every engine.
+    func testTheDeepPagerReadsByKeyAndMatchesOffset() async throws {
+        try await withSession { session, server in
+            let table = self.table("big_table", in: server)
+            let model = self.makeModel(session: session, table: table, identity: ["id"])
+            model.isPaged = true
+            await model.load(page: 0)
+            let loader = SessionGridLoader(session: session, table: table, dialect: session.config.dialect)
+            @MainActor func expectPage(_ page: Int, _ step: String) async throws {
+                XCTAssertNil(model.lastError, step)
+                XCTAssertEqual(model.pageStrategy, .keyset(column: "id"), step)
+                let expected = try await loader.loadPage(
+                    PageRequest(page: page, strategy: .offset, sort: model.effectiveSort, filter: model.filter))
+                let shown = (0 ..< model.rowCount).compactMap { model.loadedRow($0) }
+                XCTAssertEqual(shown, expected.rows, "\(step) on \(server.engine.rawValue)")
+            }
+
+            let counted = await model.exactRowCount()
+            let total = try XCTUnwrap(counted)
+            XCTAssertEqual(total, 1_000_000)
+            var started = ContinuousClock.now
+            await model.goToLastPage(total: total)
+            let last = started.duration(to: .now)
+            try await expectPage(999, "last page")
+            XCTAssertFalse(model.hasNextPage)
+
+            started = .now
+            await model.rereadRows()
+            let reread = started.duration(to: .now)
+            try await expectPage(999, "re-read")
+
+            await model.goToPage(998)
+            try await expectPage(998, "previous")
+            await model.goToPage(999)
+            try await expectPage(999, "next")
+
+            started = .now
+            _ = try await loader.loadPage(PageRequest(page: 999, strategy: .offset, sort: model.effectiveSort))
+            let offset = started.duration(to: .now)
+            TestLog.note(
+                "grid: page 1000 on \(server.engine.rawValue): last \(last), re-read \(reread), OFFSET \(offset)")
+
+            // A filter's own parameters come before the cursor's.
+            await model.setFilter([FilterRule(column: "id", op: .greaterThan, values: [.int(100_500)])])
+            await model.goToLastPage(total: 899_500)
+            XCTAssertEqual(model.rowCount, 500)
+            try await expectPage(899, "filtered last page")
+            await model.goToPage(898)
+            try await expectPage(898, "filtered previous")
+        }
+    }
+
     func testMemoryStaysBoundedWhileScrollingTheWholeTable() async throws {
         try await withSession { session, server in
             let table = self.table("big_table", in: server)

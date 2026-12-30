@@ -25,12 +25,13 @@ public struct SessionGridLoader: GridDataLoader {
             sort: request.sort,
             strategy: request.strategy,
             page: request.page,
-            keysetAnchor: request.keysetAnchor
+            cursor: request.cursor
         )
         let result = try await session.withLease { connection in
             try await connection.executeCollecting(query.sql, parameters: query.parameters)
         }
-        return LoadedPage(columns: result.columns, rows: result.rows)
+        let backwards = request.cursor?.readsBackwards == true
+        return LoadedPage(columns: result.columns, rows: backwards ? result.rows.reversed() : result.rows)
     }
 
     public func exactCount(filter rules: [FilterRule]) async throws -> Int64 {

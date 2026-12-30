@@ -1490,3 +1490,35 @@ reliability, DX, UX) ranked ten findings as critical. This phase closes them.
 
 ### Spec deviations
 - None.
+
+## 2026-12-31 — Deep pages are read by key again
+
+### Done
+- Reported on a production table of 19.5 million rows: the last page, and every update made on it,
+  took very long. The grid was not drawing more than its page. The server was asked for
+  `OFFSET 19503000` each time, because a paged grid always asked the planner about page 0 and so
+  never got the keyset cursor SPEC §12.7 requires past page 50.
+- Next, Previous, Last, Refresh and the re-read after a write now start from a key (ADR-0076). The
+  status bar names the strategy the page was really read with.
+
+### Tests
+- `DeepPagerTests` (11): each move's cursor and rows, a full last page, a row added on the last page,
+  Next pressed twice, a sort during a waiting Next, a failed read tried again, an emptied page, a
+  short previous page, keys and sorts that keep `OFFSET`, a filter forgetting the cursor.
+- `PagePlannerTests` (+2): the SQL of each cursor, and its parameter after a filter's.
+- `GridIntegrationTests.testTheDeepPagerReadsByKeyAndMatchesOffset`, run on PostgreSQL, MySQL and
+  SQLite: every deep page holds exactly the rows `OFFSET` finds. Page 1,000 of a million rows,
+  re-read / `OFFSET`: PostgreSQL 39 / 77 ms, MySQL 46 / 197 ms, SQLite 6 / 21 ms.
+- The other package suites, `TinkerTests` (125) and the smoke pass.
+
+### Not done / deferred
+- MariaDB did not run: the local server on port 3316 was not reachable.
+- 30 Redis integration tests failed: the local server refused the `tinker_test` login. Redis code
+  was not touched.
+- The Release-only MySQL test in `ci.sh` was not run; no driver changed.
+- Last still runs one `COUNT(*)`, which the server may need a while for on a table this size.
+- Composite and non-integer keys, a chosen sort, and query tabs still use `OFFSET`.
+- Not measured on the production table.
+
+### Spec deviations
+- None.

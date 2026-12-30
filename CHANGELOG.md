@@ -4,6 +4,14 @@ All notable changes to Tinker are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **Deep pages of a large table open faster, and so does saving on them.** On a table with a
+  single integer key and no sort chosen, the last page, its neighbours and the re-read after
+  a save no longer make the server walk every row before them. Going to the last page still
+  counts the rows once.
+
 ## [0.1.26] - 2026-11-05
 
 ### Changed

@@ -23,6 +23,27 @@ public enum PagingStrategy: Sendable, Hashable {
     }
 }
 
+/// Where a keyset page starts, as a position in the key's order.
+public enum KeysetCursor: Sendable, Hashable {
+    /// The rows after this key: the next page.
+    case after(DBValue)
+    /// The rows from this key on, itself included: the same page again.
+    case from(DBValue)
+    /// The rows just before this key: the previous page.
+    case before(DBValue)
+    /// The table's last `rows` rows: the last page.
+    case end(rows: Int)
+
+    /// True when the server is asked for the rows in descending key order, so whoever
+    /// runs the query has to turn them round before showing them.
+    public var readsBackwards: Bool {
+        switch self {
+        case .after, .from: false
+        case .before, .end: true
+        }
+    }
+}
+
 /// Chooses the paging strategy and builds the page query for a Table tab (SPEC §12.1).
 public struct PagePlanner: Sendable {
     /// Rows per page.
@@ -76,15 +97,16 @@ public struct PagePlanner: Sendable {
     ///   - columns: the columns to select, or empty for `*`.
     ///   - filter: compiled filter clause and its parameters; its placeholders must have
     ///     been numbered from 1.
-    ///   - keysetAnchor: the key value of the last row already loaded, for a keyset page.
-    /// - Returns: the SQL and the parameters, in placeholder order.
+    ///   - cursor: where a keyset page starts; nil reads from the first key.
+    /// - Returns: the SQL and the parameters, in placeholder order. The rows come in
+    ///   descending key order when the cursor ``KeysetCursor/readsBackwards``.
     public func pageQuery(
         columns: [String] = [],
         filter: FilterCompiler.Compiled = .init(whereClause: nil, parameters: []),
         sort: [SortTerm] = [],
         strategy: PagingStrategy,
         page: Int,
-        keysetAnchor: DBValue? = nil,
+        cursor: KeysetCursor? = nil,
         limit: Int = PagePlanner.pageSize
     ) -> (sql: String, parameters: [DBValue]) {
         var parameters = filter.parameters
@@ -92,13 +114,24 @@ public struct PagePlanner: Sendable {
         if let clause = filter.whereClause { predicates.append(clause) }
 
         var orderTerms = sort
+        var limit = limit
         if case let .keyset(column) = strategy {
-            if let anchor = keysetAnchor {
-                let placeholder = SQLLiteral.placeholder(parameters.count + 1, dialect: dialect)
-                predicates.append("\(Identifier.quote(column, dialect: dialect)) > \(placeholder)")
-                parameters.append(anchor)
+            let bound: (comparison: String, key: DBValue)?
+            switch cursor {
+            case let .after(key): bound = (">", key)
+            case let .from(key): bound = (">=", key)
+            case let .before(key): bound = ("<", key)
+            case let .end(rows):
+                bound = nil
+                limit = rows
+            case nil: bound = nil
             }
-            orderTerms = [SortTerm(column: column, ascending: true)]
+            if let bound {
+                let placeholder = SQLLiteral.placeholder(parameters.count + 1, dialect: dialect)
+                predicates.append("\(Identifier.quote(column, dialect: dialect)) \(bound.comparison) \(placeholder)")
+                parameters.append(bound.key)
+            }
+            orderTerms = [SortTerm(column: column, ascending: cursor?.readsBackwards != true)]
         }
 
         let selectList =

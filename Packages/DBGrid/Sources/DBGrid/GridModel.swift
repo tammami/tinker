@@ -31,21 +31,22 @@ public struct GridColumnsChangedError: Error, Sendable, CustomStringConvertible 
 public struct PageRequest: Sendable, Hashable {
     public let page: Int
     public let strategy: PagingStrategy
-    /// Last key value already loaded, for a keyset page.
-    public let keysetAnchor: DBValue?
+    /// Where a keyset page starts. The loader returns its rows in ascending key order
+    /// whichever way the cursor reads.
+    public let cursor: KeysetCursor?
     public let sort: [PagePlanner.SortTerm]
     public let filter: [FilterRule]
 
     public init(
         page: Int,
         strategy: PagingStrategy,
-        keysetAnchor: DBValue? = nil,
+        cursor: KeysetCursor? = nil,
         sort: [PagePlanner.SortTerm] = [],
         filter: [FilterRule] = []
     ) {
         self.page = page
         self.strategy = strategy
-        self.keysetAnchor = keysetAnchor
+        self.cursor = cursor
         self.sort = sort
         self.filter = filter
     }
@@ -156,11 +157,74 @@ public final class GridModel {
         return first ... (first + rowCount - 1)
     }
 
+    /// The strategy the page on screen was read with, for the status bar.
+    public private(set) var pageStrategy: PagingStrategy = .offset
+
+    /// Where the page being shown starts, so it can be read again without `OFFSET`. Set by
+    /// a move before its rows arrive, so a refresh after a failed read tries the same
+    /// place; nil when only the page number says where it is.
+    private var pageCursor: KeysetCursor?
+
     /// Moves to another page, re-reading from the server (SPEC §12.7).
+    ///
+    /// A deep page next to the one shown continues from its rows' keys. Any other deep
+    /// page has nothing to continue from and is found with `OFFSET`.
     public func goToPage(_ page: Int) async {
         guard isPaged else { return }
-        pageOffset = max(0, page)
+        let target = max(0, page)
+        if keysetColumn(forServerPage: target) != nil, !loadingPages.isEmpty {
+            // Next pressed again before the page arrived: its last key is about to be
+            // known, and going without it would cost a scan of every row before it.
+            let generation = loadGeneration
+            await withCheckedContinuation { loadWaiters.append($0) }
+            // Something else moved the grid meanwhile; that is the newer wish.
+            guard generation == loadGeneration else { return }
+        }
+        pageCursor = cursor(movingTo: target)
+        pageOffset = target
         await reload()
+    }
+
+    /// Moves to the last page of `total` matching rows. A deep one is read from the end of
+    /// the key's order, so the server does not walk every row before it.
+    public func goToLastPage(total: Int64) async {
+        guard isPaged, total > 0 else { return }
+        let target = Int((total - 1) / Int64(pageSize))
+        pageCursor = .end(rows: Int(total - Int64(target) * Int64(pageSize)))
+        pageOffset = target
+        await reload()
+    }
+
+    /// The key a server page can be read by, when its depth, the sort and the key allow it.
+    private func keysetColumn(forServerPage page: Int) -> String? {
+        let strategy = planner?.strategy(
+            page: page, userSort: sort, identityColumns: identityColumns, identityKind: identityKind)
+        guard case let .keyset(column) = strategy else { return nil }
+        return column
+    }
+
+    private func cursor(movingTo target: Int) -> KeysetCursor? {
+        guard let column = keysetColumn(forServerPage: target) else { return nil }
+        switch target {
+        case pageOffset:
+            return pageCursor
+        case pageOffset + 1:
+            return keyValue(ofRow: rowCount - 1, column: column).map(KeysetCursor.after)
+        case pageOffset - 1:
+            if let first = keyValue(ofRow: 0, column: column) { return .before(first) }
+            // Every row of the page was deleted; where it started is still known.
+            if case let .from(first) = pageCursor { return .before(first) }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private func keyValue(ofRow row: Int, column: String) -> DBValue? {
+        guard row >= 0, let index = columns.firstIndex(where: { $0.name == column }),
+            let values = buffer.row(at: row), index < values.count
+        else { return nil }
+        return values[index]
     }
 
     /// The number of rows the filter matches, which is what "last page" needs.
@@ -380,7 +444,7 @@ public final class GridModel {
         return identityColumns.map { PagePlanner.SortTerm(column: $0, ascending: true) }
     }
 
-    /// The paging strategy for a given page, so the status bar can explain it.
+    /// The strategy for a page of a grid that scrolls. A paged grid's is ``pageStrategy``.
     ///
     /// A keyset cursor can only continue from a row already in hand, so it is used when
     /// the planner allows it *and* the preceding page is loaded. Dragging the scrollbar
@@ -397,12 +461,8 @@ public final class GridModel {
 
     /// The key value of the last row before `page`, which is where a keyset page resumes.
     func keysetAnchor(forPage page: Int, column: String) -> DBValue? {
-        guard page > 0,
-            let index = columns.firstIndex(where: { $0.name == column }),
-            let previous = buffer.row(at: page * buffer.pageSize - 1),
-            index < previous.count
-        else { return nil }
-        return previous[index]
+        guard page > 0 else { return nil }
+        return keyValue(ofRow: page * buffer.pageSize - 1, column: column)
     }
 
     /// Loads whatever `range` needs and returns once it is resident.
@@ -424,6 +484,9 @@ public final class GridModel {
     /// are dropped when they arrive rather than stored over the newer ones.
     private var loadGeneration = 0
 
+    /// Page moves waiting for the load in flight to end, whichever way it ends.
+    private var loadWaiters: [CheckedContinuation<Void, Never>] = []
+
     /// Loads one page, ignoring a request for a page already in flight.
     public func load(page: Int) async {
         await load(page: page, replacingRows: false)
@@ -438,22 +501,26 @@ public final class GridModel {
         defer {
             // A reload cleared the set already; the page there belongs to the new load.
             if generation == loadGeneration { loadingPages.remove(page) }
+            let waiting = loadWaiters
+            loadWaiters.removeAll()
+            for waiter in waiting { waiter.resume() }
         }
 
-        let strategy = strategy(forPage: page)
-        var anchor: DBValue?
-        if case let .keyset(column) = strategy { anchor = keysetAnchor(forPage: page, column: column) }
-        let request = PageRequest(
-            // In paged mode the model holds one page, so its own page 0 is whichever
-            // server page the pager is on.
-            page: pageOffset + page, strategy: strategy, keysetAnchor: anchor,
-            sort: effectiveSort, filter: filter
-        )
+        var request = pageRequest(page: page)
         let signpost = GridSignposts.signposter.beginInterval(
             "page load", id: GridSignposts.signposter.makeSignpostID())
         defer { GridSignposts.signposter.endInterval("page load", signpost) }
         do {
-            let loaded = try await loader.loadPage(request)
+            var loaded = try await loader.loadPage(request)
+            if case .before = request.cursor, loaded.rows.count < buffer.pageSize,
+                generation == loadGeneration
+            {
+                // Too few rows are left before the cursor for this to be a deep page: many
+                // were deleted since. Only counting from the start says what is on it now.
+                pageCursor = nil
+                request = pageRequest(page: page)
+                loaded = try await loader.loadPage(request)
+            }
             // Two header clicks in a row start two loads; whichever answers last used to
             // win, so the rows could be sorted by one column while the header pointed at
             // another. Only the load of the current generation may store anything.
@@ -473,7 +540,17 @@ public final class GridModel {
             buffer.store(page: page, rows: loaded.rows)
             let end = page * buffer.pageSize + loaded.rows.count
             rowCount = max(rowCount, end)
-            if loaded.rows.count < buffer.pageSize {
+            if isPaged {
+                pageStrategy = request.strategy
+                if let column = keysetColumn(forServerPage: pageOffset),
+                    let first = keyValue(ofRow: 0, column: column)
+                {
+                    pageCursor = .from(first)
+                }
+            }
+            var isLastPage = loaded.rows.count < buffer.pageSize
+            if case .end = request.cursor { isLastPage = true }
+            if isLastPage {
                 isExhausted = true
                 totalCount = Int64(rowCount)
             }
@@ -483,6 +560,26 @@ public final class GridModel {
             if replacingRows { forgetLoadedRows() }
             lastError = error
         }
+    }
+
+    /// What to ask the loader for. In paged mode the model holds one page, so its own page
+    /// 0 is whichever server page the pager is on.
+    private func pageRequest(page: Int) -> PageRequest {
+        var strategy = PagingStrategy.offset
+        var cursor: KeysetCursor?
+        if isPaged {
+            if let pageCursor, let column = keysetColumn(forServerPage: pageOffset) {
+                strategy = .keyset(column: column)
+                cursor = pageCursor
+            }
+        } else {
+            strategy = self.strategy(forPage: page)
+            if case let .keyset(column) = strategy {
+                cursor = keysetAnchor(forPage: page, column: column).map(KeysetCursor.after)
+            }
+        }
+        return PageRequest(
+            page: pageOffset + page, strategy: strategy, cursor: cursor, sort: effectiveSort, filter: filter)
     }
 
     /// Appends streamed rows, for a query result rather than a paged table.
@@ -556,12 +653,14 @@ public final class GridModel {
     public func setSort(_ terms: [PagePlanner.SortTerm]) async {
         sort = terms
         pageOffset = 0
+        pageCursor = nil
         await reload()
     }
 
     public func setFilter(_ rules: [FilterRule]) async {
         filter = rules
         pageOffset = 0
+        pageCursor = nil
         await reload()
     }
 

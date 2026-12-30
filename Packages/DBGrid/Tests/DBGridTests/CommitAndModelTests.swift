@@ -383,7 +383,7 @@ final class GridModelTests: XCTestCase {
         XCTAssertEqual(deepest?.page, 51)
         XCTAssertEqual(deepest?.strategy, .keyset(column: "id"))
         // The anchor is the last row of page 50.
-        XCTAssertEqual(deepest?.keysetAnchor, .int(50_999))
+        XCTAssertEqual(deepest?.cursor, .after(.int(50_999)))
     }
 
     func testJumpingIntoUnloadedTerritoryFallsBackToOffset() async {
@@ -394,7 +394,7 @@ final class GridModelTests: XCTestCase {
         await model.load(page: 120)
         let requests = await loader.requestLog()
         XCTAssertEqual(requests.last?.strategy, .offset)
-        XCTAssertNil(requests.last?.keysetAnchor)
+        XCTAssertNil(requests.last?.cursor)
     }
 
     func testAUserSortForcesOffsetPaging() async {

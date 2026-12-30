@@ -244,9 +244,9 @@ public final class TableTabController: DataGridDelegate, WriteLogOwner {
 
     // MARK: - Pages (SPEC §12.7)
 
-    /// The matching row count, once something has asked for it. `COUNT` is not run to
-    /// decorate a status bar; only Last needs it.
-    public private(set) var exactTotal: Int64?
+    /// The matching row count, where it is known. `COUNT` is not run to decorate a status
+    /// bar; only Last needs it.
+    public var exactTotal: Int64? { model?.matchingTotal }
 
     public var currentPage: Int { (model?.pageOffset ?? 0) + 1 }
     public var canGoBack: Bool { model?.hasPreviousPage ?? false }
@@ -284,8 +284,11 @@ public final class TableTabController: DataGridDelegate, WriteLogOwner {
         isLoading = true
         let total = await model.exactRowCount()
         isLoading = false
-        exactTotal = total
-        guard let total, total > 0 else { return }
+        guard let total, total > 0 else {
+            bumpRevision()
+            updateStatus()
+            return
+        }
         await model.goToLastPage(total: total)
         surfaceLoadError()
         bumpRevision()
@@ -322,6 +325,8 @@ public final class TableTabController: DataGridDelegate, WriteLogOwner {
             if let structureController { await structureController.load(force: true, keepingEdits: true) }
             return
         }
+        // Anyone may have added or deleted rows since the count; a refresh asks afresh.
+        model.forgetMatchingTotal()
         await model.reload()
         surfaceLoadError()
         bumpRevision()
@@ -620,6 +625,7 @@ public final class TableTabController: DataGridDelegate, WriteLogOwner {
         do {
             let runner = SessionStatementRunner(session: session)
             _ = try await GridCommitter().commit(record.revert, using: runner)
+            model?.noteWritten(record.revert.map(\.kind))
             writeLog.markReverted(record.id)
             writeLog.record(
                 WriteRecord(

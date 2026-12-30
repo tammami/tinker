@@ -11,6 +11,13 @@ All notable changes to Tinker are recorded here. The format follows
   single integer key and no sort chosen, the last page, its neighbours and the re-read after
   a save no longer make the server walk every row before them. Going to the last page still
   counts the rows once.
+- **The total follows the filter.** After going to the last page, a new filter kept showing the
+  old total, and could leave Next off while there were more rows.
+- **The total follows the rows.** The last page no longer reads "19503760 of 19503758" after
+  rows arrive, and a row you add, delete or put back is counted at once. A total that can no
+  longer be vouched for is left out.
+- **A query tab's last page shows the right total** when reached with Next. It used to give
+  the rows on that page as the total.
 
 ## [0.1.26] - 2026-11-05
 

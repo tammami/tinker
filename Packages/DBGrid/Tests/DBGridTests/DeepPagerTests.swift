@@ -33,7 +33,12 @@ private actor KeyedLoader: GridDataLoader {
         return LoadedPage(columns: FixtureLoader.columns, rows: page.map { [.int($0), .string("row \($0)")] })
     }
 
-    func exactCount(filter: [FilterRule]) async throws -> Int64 { Int64(keys.count) }
+    private(set) var counts = 0
+    func exactCount(filter: [FilterRule]) async throws -> Int64 {
+        counts += 1
+        if let delay { try await Task.sleep(for: delay) }
+        return Int64(keys.count)
+    }
 }
 
 /// A table tab deep in a large table reads by key, not by counting past every row before
@@ -186,6 +191,115 @@ final class DeepPagerTests: XCTestCase {
         let last = await sortedLoader.requests.last
         XCTAssertNil(last?.cursor)
         XCTAssertEqual(last?.page, 99)
+    }
+
+    func testACountGoesWithTheFilterItWasMadeUnder() async {
+        let (model, _) = makeModel()
+        let total = await model.exactRowCount()
+        XCTAssertEqual(total, 99_760)
+        XCTAssertEqual(model.matchingTotal, 99_760)
+
+        await model.setSort([PagePlanner.SortTerm(column: "name", ascending: true)])
+        XCTAssertEqual(model.matchingTotal, 99_760, "a sort matches the same rows")
+
+        await model.setFilter([FilterRule(column: "name", op: .contains, values: [.string("row")])])
+        XCTAssertNil(model.matchingTotal)
+    }
+
+    /// The count of the old filter answers after the new one is in place.
+    func testACountOvertakenByAFilterIsDropped() async {
+        let (model, loader) = makeModel()
+        await loader.setDelay(.milliseconds(50))
+        async let counting = model.exactRowCount()
+        while await loader.counts == 0 { await Task.yield() }
+        await model.setFilter([FilterRule(column: "name", op: .contains, values: [.string("row")])])
+        let total = await counting
+        XCTAssertNil(total)
+        XCTAssertNil(model.matchingTotal)
+    }
+
+    // MARK: - The total follows the rows
+
+    /// As reported: two rows arrived after the count, and the bar read "19503760 of 19503758".
+    func testRowsAddedByOthersOnTheLastPageMoveTheTotal() async {
+        let (model, loader) = makeModel()
+        await model.goToLastPage(total: 99_760)
+        await loader.insert(99_761)
+        await loader.insert(99_762)
+        await model.rereadRows()
+        XCTAssertEqual(model.pageRange, 99_001 ... 99_762)
+        XCTAssertEqual(model.matchingTotal, 99_762)
+
+        await loader.delete(99_501 ... 99_762)
+        await model.rereadRows()
+        XCTAssertEqual(model.matchingTotal, 99_500)
+    }
+
+    /// The last page filled up and more followed: the old total would keep Next off.
+    func testATotalTheRowsHavePassedIsDropped() async {
+        let (model, loader) = makeModel()
+        _ = await model.exactRowCount()
+        await model.goToLastPage(total: 99_760)
+        for key in Int64(99_761) ... 100_100 { await loader.insert(key) }
+        await model.rereadRows()
+        XCTAssertEqual(model.rowCount, 1_000)
+        XCTAssertNil(model.matchingTotal)
+        XCTAssertTrue(model.hasNextPage)
+    }
+
+    func testAnEmptyPageWhereRowsWereCountedDropsTheTotal() async {
+        let (model, loader) = makeModel()
+        _ = await model.exactRowCount()
+        await model.goToLastPage(total: 99_760)
+        await loader.delete(99_001 ... 99_760)
+        await model.rereadRows()
+        XCTAssertNil(model.matchingTotal)
+    }
+
+    func testAShortFirstPageIsATotalEvenWhenEmpty() async {
+        let (model, loader) = makeModel()
+        await loader.delete(11 ... 99_760)
+        await model.load(page: 0)
+        XCTAssertEqual(model.matchingTotal, 10)
+        await loader.delete(1 ... 10)
+        await model.rereadRows()
+        XCTAssertEqual(model.matchingTotal, 0)
+    }
+
+    /// On a page that is not the last, only the write itself says how many rows there are.
+    func testACommitMovesTheTotalOfAWholeTable() async throws {
+        let (model, _) = makeModel()
+        await model.load(page: 0)
+        _ = await model.exactRowCount()
+        model.markDeleted(rows: [0, 1, 2])
+        _ = try await model.commitRecordingRevert(using: ScriptedRunner())
+        XCTAssertEqual(model.matchingTotal, 99_757)
+
+        model.setValue(.string("x"), row: 5, column: 1)
+        _ = try await model.commitRecordingRevert(using: ScriptedRunner())
+        XCTAssertEqual(model.matchingTotal, 99_757, "an update moves no row")
+
+        model.noteWritten([.insert, .insert, .insert])
+        XCTAssertEqual(model.matchingTotal, 99_760, "put back")
+    }
+
+    func testARefusedCommitLeavesTheTotal() async {
+        let (model, _) = makeModel()
+        await model.load(page: 0)
+        _ = await model.exactRowCount()
+        model.markDeleted(rows: [0])
+        _ = try? await model.commitRecordingRevert(using: ScriptedRunner(failAt: 0))
+        XCTAssertEqual(model.matchingTotal, 99_760)
+    }
+
+    /// A written row may no longer match the filter, so the total is not guessed at.
+    func testAWriteUnderAFilterDropsTheTotal() async {
+        let (model, _) = makeModel()
+        await model.setFilter([FilterRule(column: "name", op: .contains, values: [.string("row")])])
+        _ = await model.exactRowCount()
+        XCTAssertNotNil(model.matchingTotal)
+        model.noteWritten([.update])
+        XCTAssertNil(model.matchingTotal)
     }
 
     /// A filter changes what every page holds, so no cursor outlives it.

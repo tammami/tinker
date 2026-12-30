@@ -765,8 +765,7 @@ public struct QueryTabView: View {
                 if let grid = result.grid, grid.isPaged, let range = grid.pageRange {
                     Text(
                         "Rows \(range.lowerBound)–\(range.upperBound)"
-                            + (result.exactTotal.map { " of \($0)" }
-                                ?? (grid.isExhausted ? " of \(grid.totalCount ?? Int64(grid.rowCount))" : ""))
+                            + (result.exactTotal.map { " of \($0)" } ?? "")
                     )
                     .monospacedDigit()
                 } else if let grid = result.grid {

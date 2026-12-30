@@ -538,7 +538,7 @@ public final class QueryTabController: SQLEditorDelegate, DataGridDelegate, Writ
                 result.completion = QueryCompletion(
                     affectedRows: nil, lastInsertID: nil, serverTag: nil, durationServer: nil, durationTotal: duration,
                     notices: [])
-                result.message = Self.pageMessage(grid, exactTotal: nil, duration: duration)
+                result.message = Self.pageMessage(grid, duration: duration)
                 await environment.recordHistory(
                     QueryHistoryEntry(
                         connectionID: connectionID, database: session.config.database,
@@ -853,7 +853,7 @@ public final class QueryTabController: SQLEditorDelegate, DataGridDelegate, Writ
             },
             afterDrain: { [weak self] in
                 await grid.rereadRows()
-                target.message = Self.pageMessage(grid, exactTotal: target.exactTotal, duration: .zero)
+                target.message = Self.pageMessage(grid, duration: .zero)
                 self?.writeTarget = nil
                 self?.bumpRevision()
             }
@@ -982,20 +982,18 @@ public final class QueryTabController: SQLEditorDelegate, DataGridDelegate, Writ
         await readingPages {
             for result in results {
                 guard let grid = result.grid, grid.isPaged else { continue }
+                // After a rollback or a write put back, the rows counted are not these.
+                grid.forgetMatchingTotal()
                 await grid.rereadRows()
             }
         }
         bumpRevision()
     }
 
-    static func pageMessage(_ grid: GridModel, exactTotal: Int64?, duration: Duration) -> String {
+    static func pageMessage(_ grid: GridModel, duration: Duration) -> String {
         guard let range = grid.pageRange else { return "0 rows in \(format(duration))" }
         var text = "Rows \(range.lowerBound)–\(range.upperBound)"
-        if let exactTotal {
-            text += " of \(exactTotal)"
-        } else if grid.isExhausted, let total = grid.totalCount {
-            text += " of \(total)"
-        }
+        if let total = grid.matchingTotal { text += " of \(total)" }
         return text + " in \(format(duration))"
     }
 
@@ -1018,8 +1016,7 @@ public final class QueryTabController: SQLEditorDelegate, DataGridDelegate, Writ
             if let failure = grid.lastError {
                 errorBanner = QueryErrorBanner(error: failure, statement: result.statement)
             } else {
-                result.message = Self.pageMessage(
-                    grid, exactTotal: result.exactTotal, duration: started.duration(to: .now))
+                result.message = Self.pageMessage(grid, duration: started.duration(to: .now))
             }
             bumpRevision()
         }
@@ -1036,7 +1033,6 @@ public final class QueryTabController: SQLEditorDelegate, DataGridDelegate, Writ
         guard let result = selectedResult, let grid = result.grid, grid.isPaged else { return }
         var total: Int64?
         await readingPages { total = await grid.exactRowCount() }
-        result.exactTotal = total
         guard let total, total > 0 else { return }
         await goToPage(Int((total - 1) / Int64(grid.pageSize)))
     }

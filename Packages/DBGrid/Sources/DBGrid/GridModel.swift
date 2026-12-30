@@ -227,10 +227,54 @@ public final class GridModel {
         return values[index]
     }
 
+    /// The number of rows the filter matches, where it is known: ``exactRowCount()`` asked,
+    /// or a short last page showed where the rows end. It goes with the filter it was
+    /// counted under, follows what this grid writes, and is dropped rather than kept once
+    /// something shows it is out of date.
+    public private(set) var matchingTotal: Int64?
+
+    /// Lets go of the total, when rows may have come or gone in a way nothing here saw.
+    public func forgetMatchingTotal() { matchingTotal = nil }
+
+    /// Keeps the total true to statements that have just been written to this grid's table.
+    ///
+    /// Over a whole table a new row is one more and a deleted one is one less. Under a
+    /// filter, or in a query's result, a row written may or may not match, so the total is
+    /// no longer known.
+    public func noteWritten(_ kinds: [GeneratedStatement.Kind]) {
+        guard let total = matchingTotal, !kinds.isEmpty else { return }
+        guard case .table = source, filter.isEmpty else {
+            matchingTotal = nil
+            return
+        }
+        let added = kinds.count { $0 == .insert }
+        let removed = kinds.count { $0 == .delete }
+        matchingTotal = max(0, total + Int64(added) - Int64(removed))
+    }
+
+    /// Checks the total against a page that has just arrived.
+    private func updateMatchingTotal(isLastPage: Bool) {
+        let before = Int64(pageOffset) * Int64(pageSize)
+        let end = before + Int64(rowCount)
+        if isLastPage, rowCount > 0 || pageOffset == 0 {
+            matchingTotal = end
+        } else if let total = matchingTotal, isLastPage ? total > before : total < end {
+            // An empty page where rows were counted, or rows past the last one counted.
+            matchingTotal = nil
+        }
+    }
+
     /// The number of rows the filter matches, which is what "last page" needs.
     /// Runs a `COUNT`, so it is only ever called when the user asks to go there.
+    ///
+    /// Nil when the count failed, and when the filter changed while the server was
+    /// counting: that number answers a question no longer asked.
     public func exactRowCount() async -> Int64? {
-        try? await loader.exactCount(filter: filter)
+        let counted = filter
+        let total = try? await loader.exactCount(filter: counted)
+        guard counted == filter else { return nil }
+        matchingTotal = total
+        return total
     }
 
     public let source: GridSource
@@ -240,7 +284,9 @@ public final class GridModel {
     public private(set) var identityKind: DBValueKind?
 
     public var sort: [PagePlanner.SortTerm] = []
-    public var filter: [FilterRule] = []
+    public var filter: [FilterRule] = [] {
+        didSet { if filter != oldValue { matchingTotal = nil } }
+    }
 
     private let loader: any GridDataLoader
     private let planner: PagePlanner?
@@ -554,6 +600,7 @@ public final class GridModel {
                 isExhausted = true
                 totalCount = Int64(rowCount)
             }
+            if isPaged { updateMatchingTotal(isLastPage: isLastPage) }
             lastError = nil
         } catch {
             guard generation == loadGeneration else { return }
@@ -768,6 +815,7 @@ public final class GridModel {
         let result = try await GridCommitter().commit(statements, using: runner)
         let revert = revertAddingInserts(undoing, snapshot: snapshot, result: result, planner: planner)
         edits.remove(committed: snapshot)
+        noteWritten(statements.map(\.kind))
         // What was written is on the server; undoing it here would show the grid a state
         // the server no longer has. `revert` is how it is taken back instead.
         clearUndoHistory()

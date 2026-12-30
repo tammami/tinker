@@ -1522,3 +1522,52 @@ reliability, DX, UX) ranked ten findings as critical. This phase closes them.
 
 ### Spec deviations
 - None.
+
+## 2026-12-31 — The pager's total goes with its filter
+
+### Done
+- After Last page, a new filter or quick search kept the old total: the status bar named it, and
+  Next could be off with rows still to come. The total now lives in `GridModel` as `matchingTotal`
+  beside the filter, and is dropped when the filter changes. It is not counted again until Last is
+  pressed, since `COUNT` is not run to decorate the status bar.
+- A count still on the server when the filter changes is dropped when it answers, and Last does not
+  move the grid by it.
+
+### Tests
+- `PagerTotalTests` (3), on the real table tab over SQLite: Next comes back when a filter is cleared,
+  the old total goes and Last counts the new filter, and the quick search does the same.
+- `DeepPagerTests` (+2): the total outlives a sort but not a filter; an overtaken count is dropped.
+- All of `DBGridTests` (315, PostgreSQL, MySQL and SQLite), `TinkerTests` (128) and the smoke pass.
+
+### Not done / deferred
+- MariaDB did not run: port 3316 was not reachable.
+- Rows others add or delete after a count left that total behind; see the next entry.
+
+### Spec deviations
+- None.
+
+## 2026-12-31 — The pager's total follows the rows
+
+### Done
+- The total was only ever what the last `COUNT` said, so the bar could read "19503760 of 19503758".
+  Now a short last page sets it from its own rows, and this grid's commits and put-backs move it.
+- It is dropped, not kept, when something shows it is out of date: rows past it, an empty page where
+  rows were counted, a write under a filter or in a query's result (the row may not match), a
+  Refresh, a rollback. No extra `COUNT` runs.
+- Query tabs use the same total. Their last page, reached with Next, gave its own row count as the
+  total ("Rows 3001–3500 of 500").
+
+### Tests
+- `DeepPagerTests` (+7): rows others add and delete on the last page, a total the rows have passed,
+  an emptied page, a short first page, a commit and a put-back, a refused commit, a write under a filter.
+- `PagerTotalTests` (+3), real tabs over SQLite: Refresh after others add and delete, a delete and its
+  Undo, a query tab's total.
+- All of `DBGridTests` (322, PostgreSQL, MySQL and SQLite), `TinkerTests` (131) and the smoke pass.
+
+### Not done / deferred
+- Away from the last page, rows others add or delete are not seen until Refresh or Last: only a
+  `COUNT` could tell, and it is not run to decorate the status bar.
+- MariaDB did not run: port 3316 was not reachable.
+
+### Spec deviations
+- None.

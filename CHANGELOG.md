@@ -4,7 +4,7 @@ All notable changes to Tinker are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.27] - 2026-12-31
 
 ### Fixed
 - **Deep pages of a large table open faster, and so does saving on them.** On a table with a

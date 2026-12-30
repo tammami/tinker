@@ -1515,7 +1515,7 @@ reliability, DX, UX) ranked ten findings as critical. This phase closes them.
 - MariaDB did not run: the local server on port 3316 was not reachable.
 - 30 Redis integration tests failed: the local server refused the `tinker_test` login. Redis code
   was not touched.
-- The Release-only MySQL test in `ci.sh` was not run; no driver changed.
+- The Release-only MySQL test in `ci.sh` was run later, before release 0.1.27, and passed.
 - Last still runs one `COUNT(*)`, which the server may need a while for on a table this size.
 - Composite and non-integer keys, a chosen sort, and query tabs still use `OFFSET`.
 - Not measured on the production table.
